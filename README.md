@@ -24,3 +24,4 @@ jupyter lab           # 打开数据自检 notebook
 - 表：device_data（device_id / pet_type / timestamp / food_intake / is_anomaly）
 - 复现顺序：python build_db.py → 用 queries.sql 验证
 - 预期结果：总条数 1200，异常 31 条
+- `stats_queries.py`：连接 `data/device_data.db`，输出两条统计——按设备统计平均进食量、按宠物类型（猫/狗）统计平均饮水次数。
