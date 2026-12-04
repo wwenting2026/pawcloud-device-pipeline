@@ -23,18 +23,81 @@ CREATE TABLE IF NOT EXISTS device_data (
 );
 """
 
+CREATE_DEVICES_SQL = """
+CREATE TABLE IF NOT EXISTS devices (
+    device_id TEXT,
+    pet_name  TEXT,
+    pet_type  TEXT,
+    home_type TEXT
+);
+"""
+
 def main():
     df = pd.read_csv(CSV_PATH)
     conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
 
     cur.execute(CREATE_SQL)                  # 1. 建表（已存在则跳过）
+    cur.execute(CREATE_DEVICES_SQL)          # 创建设备维度表
     cur.execute("DELETE FROM device_data")   # 2. 清空旧数据，保证可重复运行
     cur.executemany(                         # 3. 批量插入
         "INSERT INTO device_data VALUES (?,?,?,?,?,?,?,?,?)",
         df.itertuples(index=False, name=None),
     )
+
+    # 设备维度表：按设备去重；若 CSV 未提供宠物名或家庭类型则留空
+    device_columns = [
+        column if column in df.columns else None
+        for column in ("device_id", "pet_name", "pet_type", "home_type")
+    ]
+    devices = pd.DataFrame(index=df.index)
+    for column, source in zip(("device_id", "pet_name", "pet_type", "home_type"), device_columns):
+        devices[column] = df[source] if source else None
+    devices = devices.drop_duplicates(subset=["device_id"])
+    cur.execute("DELETE FROM devices")
+    cur.executemany(
+        "INSERT INTO devices (device_id, pet_name, pet_type, home_type) VALUES (?,?,?,?)",
+        devices.itertuples(index=False, name=None),
+    )
     conn.commit()
+
+    # ③ JOIN 查询：将每台设备的宠物信息关联到设备数据并生成报表
+    report = pd.read_sql_query(
+        """
+        SELECT dd.device_id, d.pet_name, dd.pet_type, d.home_type,
+               dd.timestamp, dd.food_intake, dd.water_count, dd.weight,
+               dd.activity_level, dd.is_anomaly, dd.anomaly_type
+        FROM device_data AS dd
+        LEFT JOIN devices AS d ON dd.device_id = d.device_id
+        ORDER BY dd.device_id, dd.timestamp
+        """,
+        conn,
+    )
+    report_path = BASE / "data" / "device_report.csv"
+    report.to_csv(report_path, index=False, encoding="utf-8-sig")
+    print(f"   JOIN 报表已生成：{report_path}（{len(report)} 行）")
+
+    # ④ 子查询：找出进食量高于全体平均值的设备
+    high_intake_devices = cur.execute(
+        """
+        SELECT DISTINCT device_id
+        FROM device_data
+        WHERE food_intake > (SELECT AVG(food_intake) FROM device_data)
+        ORDER BY device_id
+        """
+    ).fetchall()
+    print(f"   进食量高于全体平均的设备：{[row[0] for row in high_intake_devices]}")
+    
+    #手动检验， 查询全体设备的平均进食量，以及 dog-001 的平均进食量
+    overall_avg_intake = cur.execute(
+        "SELECT AVG(food_intake) FROM device_data"
+    ).fetchone()[0]
+    dog_avg_intake = cur.execute(
+        "SELECT AVG(food_intake) FROM device_data WHERE device_id = ?",
+        ("dog-001",),
+    ).fetchone()[0]
+    print(f"   全体平均进食量：{overall_avg_intake}")
+    print(f"   dog-001 平均进食量：{dog_avg_intake}")
 
     # 自检：行数 + 猫狗分布
     n = cur.execute("SELECT COUNT(*) FROM device_data").fetchone()[0]
@@ -46,3 +109,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
