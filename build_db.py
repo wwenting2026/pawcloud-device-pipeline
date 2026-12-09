@@ -32,29 +32,40 @@ CREATE TABLE IF NOT EXISTS devices (
 );
 """
 
+READING_COLUMNS = [
+    "device_id", "pet_type", "timestamp", "food_intake", "water_count",
+    "weight", "activity_level", "is_anomaly", "anomaly_type",
+]
+
 def main():
     df = pd.read_csv(CSV_PATH)
+    devices = df
+    devices = devices.drop_duplicates(subset=['device_id'], keep='first')
+    if "pet_name" not in devices.columns:
+        devices = devices.assign(pet_name="未命名")
+    if "home_type" not in devices.columns:
+        devices = devices.assign(home_type="家庭")
+    devices = devices[["device_id", "pet_name", "pet_type", "home_type"]].fillna(
+        {"pet_name": "未命名", "home_type": "家庭"}
+    )
+    # 临时检查 devices.csv；需要检查时取消注释：
+    # check_df = pd.read_csv(CSV_PATH)
+    # print(f"总行数：{len(check_df)}")
+    # print(f"device_id 重复行数：{check_df.duplicated(subset=['device_id']).sum()}")
+    # print(f"列名列表：{check_df.columns.tolist()}")
     conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
 
+    cur.execute("BEGIN")
     cur.execute(CREATE_SQL)                  # 1. 建表（已存在则跳过）
+    cur.execute("DROP TABLE IF EXISTS devices")
     cur.execute(CREATE_DEVICES_SQL)          # 创建设备维度表
     cur.execute("DELETE FROM device_data")   # 2. 清空旧数据，保证可重复运行
     cur.executemany(                         # 3. 批量插入
         "INSERT INTO device_data VALUES (?,?,?,?,?,?,?,?,?)",
-        df.itertuples(index=False, name=None),
+        df[READING_COLUMNS].itertuples(index=False, name=None),
     )
 
-    # 设备维度表：按设备去重；若 CSV 未提供宠物名或家庭类型则留空
-    device_columns = [
-        column if column in df.columns else None
-        for column in ("device_id", "pet_name", "pet_type", "home_type")
-    ]
-    devices = pd.DataFrame(index=df.index)
-    for column, source in zip(("device_id", "pet_name", "pet_type", "home_type"), device_columns):
-        devices[column] = df[source] if source else None
-    devices = devices.drop_duplicates(subset=["device_id"])
-    cur.execute("DELETE FROM devices")
     cur.executemany(
         "INSERT INTO devices (device_id, pet_name, pet_type, home_type) VALUES (?,?,?,?)",
         devices.itertuples(index=False, name=None),
